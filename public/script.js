@@ -1654,6 +1654,7 @@ export async function clearChat({ clearData = false } = {}) {
     }
     //This will also remove non '.mes' elements, e.g. '<div id="show_more_messages">Show more messages</div>'.
     chatElement.children().remove();
+    chatElement.removeClass('chat_opened');
     if ($('.zoomed_avatar[forChar]').length) {
         console.debug('saw avatars to remove');
         $('.zoomed_avatar[forChar]').remove();
@@ -4567,7 +4568,17 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
     if (selected_group && !is_group_generating) {
         if (!dryRun) {
             // Returns the promise that generateGroupWrapper returns; resolves when generation is done
-            return generateGroupWrapper(false, type, { quiet_prompt, force_chid, signal: abortController.signal, quietImage, jsonSchema });
+            return generateGroupWrapper(false, type, {
+                quiet_prompt,
+                quietToLoud,
+                skipWIAN,
+                force_name2,
+                force_chid,
+                signal: abortController.signal,
+                quietImage,
+                quietName,
+                jsonSchema,
+            });
         }
 
         const characterIndexMap = new Map(characters.map((char, index) => [char.avatar, index]));
@@ -4584,8 +4595,15 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
             .map((member) => characterIndexMap.get(member))
             .filter((index) => index !== undefined && index !== null);
 
-        if (memberIds.length > 0) {
-            if (menu_type != 'character_edit') setCharacterId(memberIds[0]);
+        const dryRunChId = (typeof force_chid === 'number' && characters[force_chid])
+            ? force_chid
+            : memberIds[0];
+
+        if (dryRunChId !== undefined) {
+            if (menu_type != 'character_edit') {
+                await unshallowCharacter(dryRunChId);
+                setCharacterId(dryRunChId);
+            }
             setCharacterName('');
         } else {
             console.log('No enabled members found');
@@ -5674,8 +5692,12 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
             }
 
             if (isStreamFinished) {
-                await streamingProcessor.onFinishStreaming(streamingProcessor.messageId, getMessage);
-                streamingProcessor = null;
+                const finishedProcessor = streamingProcessor;
+                await finishedProcessor.onFinishStreaming(finishedProcessor.messageId, getMessage);
+                // This also saves the chat. A swipe may have started meanwhile, with a processor of its own.
+                if (streamingProcessor === finishedProcessor) {
+                    streamingProcessor = null;
+                }
                 triggerAutoContinue(messageChunk, isImpersonate);
                 return Object.defineProperties(new String(getMessage), {
                     'messageChunk': { value: messageChunk },
@@ -9043,7 +9065,9 @@ async function displayChats(searchQuery, currentChat, displayName, avatarImg, se
             template.find('.select_chat_block_filename').text(chat.file_name);
             template.find('.chat_file_size').text(`(${chat.file_size},`);
             template.find('.chat_messages_num').text(`${chat.message_count} 💬)`);
-            template.find('.select_chat_block_mes').text(chat.preview_message);
+            template.find('.select_chat_block_mes')
+                .text(chat.is_empty ? t`No messages, only chat details` : chat.preview_message)
+                .toggleClass('empty_chat_preview', !!chat.is_empty);
             template.find('.PastChat_cross').attr('file_name', chat.file_name);
             template.find('.chat_messages_date').text(timestampToMoment(chat.last_mes).format('lll'));
 
@@ -11619,6 +11643,8 @@ function initCharacterSearch() {
 
 // MARK: DOM Handlers Start
 jQuery(async function () {
+    eventSource.on(event_types.CHAT_CHANGED, chatId => chatElement.toggleClass('chat_opened', !!chatId));
+
     await waitForPageLoad();
 
     setTimeout(function () {
