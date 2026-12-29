@@ -778,19 +778,7 @@ async function updateChat(message, messageId) {
  * @returns {void}
  */
 async function removeSecondImage(messageId, messageBlock) {
-    const message = chat[messageId];
-
-    if (!message) {
-        console.warn('Failed to find message with id', messageId);
-        return;
-    }
-
-    delete message.secondImage;
-
-    $(messageBlock).find('.secondAvatarDiv').css('display', 'none');
-    $(messageBlock).find('.secondAvatarImage').attr('src', '');
-    $(messageBlock).find('.mesAvatarWrapper .imageDivider').css('display', 'none');
-    await updateMessageImages(messageId, message, messageBlock);
+    await removeSquareImage(messageId, messageBlock, 2);
 }
 
 /**
@@ -835,10 +823,10 @@ async function assignPortraitImage(messageId, messageBlock) {
 }
 
 /**
- * Adds or edits the third or fourth square image of the message.
+ * Adds or edits the second, third, or fourth square image of the message.
  * @param {number} messageId
  * @param {JQuery<HTMLElement>} messageBlock
- * @param {4|5} imageType
+ * @param {2|4|5} imageType
  * @returns {Promise<void>}
  */
 async function assignSquareImage(messageId, messageBlock, imageType) {
@@ -865,11 +853,15 @@ async function assignSquareImage(messageId, messageBlock, imageType) {
             return;
         }
 
-        const imageSource = imageType === 4 ? 'thirdImage' : 'fourthImage';
+        const imageSources = { 2: 'secondImage', 4: 'thirdImage', 5: 'fourthImage' };
+        const imageSource = imageSources[imageType];
+        if (!imageSource) return;
         console.log(`Uploading ${imageSource} for message`, message, file);
         const sanitizedFileName = await getSanitizedFilename(file.name);
         console.log('Sanitized file name:', sanitizedFileName);
-        clearPortraitImage(message, messageBlock);
+        if (imageType === 2 || imageType === 5) {
+            clearPortraitImage(message, messageBlock);
+        }
         message[imageSource] = sanitizedFileName;
 
         await uploadImage(message, imageSource, 'embed_file_input');
@@ -899,10 +891,10 @@ async function removePortraitImage(messageId, messageBlock) {
 }
 
 /**
- * Removes the third or fourth square image from the message.
+ * Removes the second, third, or fourth square image from the message.
  * @param {number} messageId
  * @param {JQuery<HTMLElement>} messageBlock
- * @param {4|5} imageType
+ * @param {2|4|5} imageType
  * @returns {Promise<void>}
  */
 async function removeSquareImage(messageId, messageBlock, imageType) {
@@ -913,13 +905,21 @@ async function removeSquareImage(messageId, messageBlock, imageType) {
         return;
     }
 
-    const imageSource = imageType === 4 ? 'thirdImage' : 'fourthImage';
-    delete message[imageSource];
-    const imageSelector = imageType === 4 ? '.thirdAvatarImage' : '.fourthAvatarImage';
-    $(messageBlock).find(imageSelector).attr('src', '');
-    $(messageBlock).find(imageType === 4 ? '.thirdAvatar' : '.fourthAvatar').css('display', 'none');
-    if (imageType === 5) {
-        $(messageBlock).find('.mesExtraImagesWrapper .imageDivider').css('display', 'none');
+    const targets = {
+        2: { source: 'secondImage', image: '.secondAvatarImage', container: '.secondAvatarDiv' },
+        4: { source: 'thirdImage', image: '.thirdAvatarImage', container: '.thirdAvatar' },
+        5: { source: 'fourthImage', image: '.fourthAvatarImage', container: '.fourthAvatar' },
+    };
+    const target = targets[imageType];
+    if (!target) return;
+
+    delete message[target.source];
+    $(messageBlock).find(target.image).attr('src', '');
+    $(messageBlock).find(target.container).css('display', 'none');
+    if (imageType === 4) {
+        $(messageBlock).find('.mesAvatarWrapper .imageDivider').css('display', 'none');
+    } else {
+        $(messageBlock).find('.mesExtraImagesWrapper .imageDivider').css('display', message.secondImage || message.fourthImage ? 'block' : 'none');
     }
     await updateMessageImages(messageId, message, messageBlock);
 }
@@ -937,21 +937,21 @@ function clearPortraitImage(message, messageBlock) {
 }
 
 /**
- * Removes third and fourth images when switching to a portrait image.
+ * Removes second and fourth images when switching to a portrait image.
  * @param {ChatMessage} message
  * @param {JQuery<HTMLElement>} messageBlock
  * @returns {void}
  */
 function clearSquareImages(message, messageBlock) {
-    delete message.thirdImage;
+    delete message.secondImage;
     delete message.fourthImage;
-    $(messageBlock).find('.thirdAvatarImage, .fourthAvatarImage').attr('src', '');
-    $(messageBlock).find('.thirdAvatar, .fourthAvatar').css('display', 'none');
+    $(messageBlock).find('.secondAvatarImage, .fourthAvatarImage').attr('src', '');
+    $(messageBlock).find('.secondAvatarDiv, .fourthAvatar').css('display', 'none');
     $(messageBlock).find('.mesExtraImagesWrapper .imageDivider').css('display', 'none');
 }
 
 /**
- * Flips the primary and second images of the message.
+ * Flips the primary and third (left-column) images of the message.
  * @param {number} messageId
  * @param {JQuery<HTMLElement>} messageBlock
  * @returns {Promise<void>}
@@ -964,12 +964,12 @@ async function flipMessageImages(messageId, messageBlock) {
         return;
     }
 
-    swapImageSlots(message, messageBlock, 1, 2);
+    swapImageSlots(message, messageBlock, 1, 3);
     await updateMessageImages(messageId, message, messageBlock);
 }
 
 /**
- * Flips the third and fourth images of the message.
+ * Flips the second and fourth (right-column) images of the message.
  * @param {number} messageId
  * @param {JQuery<HTMLElement>} messageBlock
  * @returns {Promise<void>}
@@ -982,7 +982,7 @@ async function flipSquareImages(messageId, messageBlock) {
         return;
     }
 
-    swapImageSlots(message, messageBlock, 3, 4);
+    swapImageSlots(message, messageBlock, 2, 4);
 
     await updateMessageImages(messageId, message, messageBlock);
 }
@@ -1025,13 +1025,13 @@ async function openImageMirroring(messageId, messageBlock) {
     const images = message.portraitImage
         ? [
             { type: 1, label: '1', source: 'force_avatar' },
-            { type: 2, label: '3', source: 'secondImage' },
+            { type: 4, label: '3', source: 'thirdImage' },
             { type: 3, label: 'portrait', source: 'portraitImage' },
         ]
         : [
             { type: 1, label: '1', source: 'force_avatar' },
-            { type: 4, label: '2', source: 'thirdImage' },
-            { type: 2, label: '3', source: 'secondImage' },
+            { type: 2, label: '2', source: 'secondImage' },
+            { type: 4, label: '3', source: 'thirdImage' },
             { type: 5, label: '4', source: 'fourthImage' },
         ];
     const customButtons = [];
@@ -1107,7 +1107,7 @@ function swapImageSlots(message, messageBlock, firstSlot, secondSlot) {
 }
 
 /**
- * Flips the square image slots horizontally: 1 <-> 3 and 2 <-> 4.
+ * Flips the square image slots horizontally: 1 <-> 2 and 3 <-> 4.
  * Does nothing while a portrait image is assigned.
  * @param {number} messageId
  * @param {JQuery<HTMLElement>} messageBlock
@@ -1125,8 +1125,8 @@ async function flipImagesHorizontally(messageId, messageBlock) {
         return;
     }
 
-    swapImageSlots(message, messageBlock, 1, 3);
-    swapImageSlots(message, messageBlock, 2, 4);
+    swapImageSlots(message, messageBlock, 1, 2);
+    swapImageSlots(message, messageBlock, 3, 4);
     await updateMessageImages(messageId, message, messageBlock);
 }
 
@@ -1145,10 +1145,10 @@ async function openImageSwapper(messageId, messageBlock) {
     }
 
     const availableSlots = [
-        { slot: 1, displaySlot: 1, label: 'Avatar', image: message.force_avatar || true },
-        { slot: 3, displaySlot: 2, label: 'Second image', image: message.thirdImage },
-        { slot: 2, displaySlot: 3, label: 'Third image', image: message.secondImage },
-        { slot: 4, displaySlot: 4, label: 'Fourth image', image: message.fourthImage },
+        { slot: 1, label: 'Avatar', image: message.force_avatar || true },
+        { slot: 2, label: 'Second image', image: message.secondImage },
+        { slot: 3, label: 'Third image', image: message.thirdImage },
+        { slot: 4, label: 'Fourth image', image: message.fourthImage },
     ].filter(item => item.image);
     const pairs = [];
 
@@ -1164,7 +1164,7 @@ async function openImageSwapper(messageId, messageBlock) {
 
     let selectedPair;
     const customButtons = pairs.map(([first, second], index) => ({
-        text: `${first.displaySlot} <-> ${second.displaySlot}`,
+        text: `${first.slot} <-> ${second.slot}`,
         result: POPUP_RESULT.CUSTOM1 + index,
         action: () => {
             selectedPair = [first.slot, second.slot];
@@ -1293,9 +1293,9 @@ async function copyImagesToMessage(sourceMessageId, targetMessageId, messageBloc
         applyImageToDivs(targetMessage, messageBlock, 1);
     }
 
-    if (sourceMessage.secondImage) {
-        targetMessage.secondImage = sourceMessage.secondImage;
-        applyImageToDivs(targetMessage, messageBlock, 2);
+    if (sourceMessage.thirdImage) {
+        targetMessage.thirdImage = sourceMessage.thirdImage;
+        applyImageToDivs(targetMessage, messageBlock, 4);
     }
 
     if (sourceMessage.portraitImage) {
@@ -1304,14 +1304,14 @@ async function copyImagesToMessage(sourceMessageId, targetMessageId, messageBloc
         applyImageToDivs(targetMessage, messageBlock, 3);
     }
 
-    if (sourceMessage.thirdImage || sourceMessage.fourthImage) {
+    if (sourceMessage.secondImage || sourceMessage.fourthImage) {
         clearPortraitImage(targetMessage, messageBlock);
-        $(messageBlock).find('.thirdAvatarImage, .fourthAvatarImage').attr('src', '');
-        $(messageBlock).find('.thirdAvatar, .fourthAvatar').css('display', 'none');
-        targetMessage.thirdImage = sourceMessage.thirdImage;
+        $(messageBlock).find('.secondAvatarImage, .fourthAvatarImage').attr('src', '');
+        $(messageBlock).find('.secondAvatarDiv, .fourthAvatar').css('display', 'none');
+        targetMessage.secondImage = sourceMessage.secondImage;
         targetMessage.fourthImage = sourceMessage.fourthImage;
-        if (targetMessage.thirdImage) {
-            applyImageToDivs(targetMessage, messageBlock, 4);
+        if (targetMessage.secondImage) {
+            applyImageToDivs(targetMessage, messageBlock, 2);
         }
         if (targetMessage.fourthImage) {
             applyImageToDivs(targetMessage, messageBlock, 5);
@@ -1412,11 +1412,11 @@ export async function applyImageToDivs(messageObject, messageDiv, imageType) {
             if (messageObject.secondImage) {
                 secondAvatarImg.attr('src', messageObject.secondImage);
                 secondImageDiv.css('display', 'block');
-                hr.css('display', 'block');
             } else {
                 secondAvatarImg.attr('src', '');
                 secondImageDiv.css('display', 'none');
             }
+            portraitHr.css('display', messageObject.secondImage || messageObject.fourthImage ? 'block' : 'none');
             break;
         case 3:
             if (messageObject.portraitImage) {
@@ -1431,11 +1431,12 @@ export async function applyImageToDivs(messageObject, messageDiv, imageType) {
             if (messageObject.thirdImage) {
                 thirdImageImg.attr('src', messageObject.thirdImage);
                 thirdImageDiv.css('display', 'block');
+                hr.css('display', 'block');
             } else {
                 thirdImageImg.attr('src', '');
                 thirdImageDiv.css('display', 'none');
+                hr.css('display', 'none');
             }
-            portraitHr.css('display', messageObject.thirdImage || messageObject.fourthImage ? 'block' : 'none');
             break;
         case 5:
             if (messageObject.fourthImage) {
@@ -1445,7 +1446,7 @@ export async function applyImageToDivs(messageObject, messageDiv, imageType) {
                 fourthImageImg.attr('src', '');
                 fourthImageDiv.css('display', 'none');
             }
-            portraitHr.css('display', messageObject.thirdImage || messageObject.fourthImage ? 'block' : 'none');
+            portraitHr.css('display', messageObject.secondImage || messageObject.fourthImage ? 'block' : 'none');
             break;
     }
 
@@ -3368,7 +3369,7 @@ export function initChatUtilities() {
     $(document).on('click', '.mes_second_image', function () {
         const messageBlock = $(this).closest('.mes');
         const messageId = Number(messageBlock.attr('mesid'));
-        addSecondImage(messageId, messageBlock);
+        assignSquareImage(messageId, messageBlock, 2);
     });
 
     $(document).on('click', '.mes_change_title', function () {
@@ -3397,7 +3398,7 @@ export function initChatUtilities() {
         copyMessageImages(messageId, messageBlock);
     });
 
-    $(document).on('click', '.mes_flip_images', function () {
+    $(document).on('click', '.mes_flip_first_third', function () {
         const messageBlock = $(this).closest('.mes');
         const messageId = Number(messageBlock.attr('mesid'));
         flipMessageImages(messageId, messageBlock);
@@ -3415,7 +3416,7 @@ export function initChatUtilities() {
         assignSquareImage(messageId, messageBlock, 4);
     });
 
-    $(document).on('click', '.mes_flip_third_fourth', function () {
+    $(document).on('click', '.mes_flip_second_fourth', function () {
         const messageBlock = $(this).closest('.mes');
         const messageId = Number(messageBlock.attr('mesid'));
         flipSquareImages(messageId, messageBlock);
@@ -3452,7 +3453,7 @@ export function initChatUtilities() {
     });
 
     $(document).on('click', '.secondAvatarImage', function () {
-        if (confirm('Remove third image?')) {
+        if (confirm('Remove second image?')) {
             const messageBlock = $(this).closest('.mes');
             const messageId = Number(messageBlock.attr('mesid'));
             removeSecondImage(messageId, messageBlock);
@@ -3468,7 +3469,7 @@ export function initChatUtilities() {
     });
 
     $(document).on('click', '.thirdAvatarImage', function () {
-        if (confirm('Remove second image?')) {
+        if (confirm('Remove third image?')) {
             const messageBlock = $(this).closest('.mes');
             const messageId = Number(messageBlock.attr('mesid'));
             removeSquareImage(messageId, messageBlock, 4);
