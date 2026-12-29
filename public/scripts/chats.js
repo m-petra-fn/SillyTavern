@@ -998,7 +998,7 @@ async function flipSquareImages(messageId, messageBlock) {
 function mirrorImage(message, messageBlock, imageType, direction) {
     const imageSources = ['force_avatar', 'secondImage', 'portraitImage', 'thirdImage', 'fourthImage'];
     const imageSource = imageSources[imageType - 1];
-    if (!imageSource || !message[imageSource]) {
+    if (!imageSource || (imageType !== 1 && !message[imageSource])) {
         return;
     }
 
@@ -1025,19 +1025,19 @@ async function openImageMirroring(messageId, messageBlock) {
     const images = message.portraitImage
         ? [
             { type: 1, label: '1', source: 'force_avatar' },
-            { type: 2, label: '2', source: 'secondImage' },
+            { type: 2, label: '3', source: 'secondImage' },
             { type: 3, label: 'portrait', source: 'portraitImage' },
         ]
         : [
             { type: 1, label: '1', source: 'force_avatar' },
-            { type: 2, label: '2', source: 'secondImage' },
-            { type: 4, label: '3', source: 'thirdImage' },
+            { type: 4, label: '2', source: 'thirdImage' },
+            { type: 2, label: '3', source: 'secondImage' },
             { type: 5, label: '4', source: 'fourthImage' },
         ];
     const customButtons = [];
 
     for (const image of images) {
-        if (!message[image.source]) {
+        if (image.type !== 1 && !message[image.source]) {
             continue;
         }
         const buttonIndex = customButtons.length;
@@ -1145,10 +1145,10 @@ async function openImageSwapper(messageId, messageBlock) {
     }
 
     const availableSlots = [
-        { slot: 1, label: 'Avatar', image: message.force_avatar || true },
-        { slot: 2, label: 'Second image', image: message.secondImage },
-        { slot: 3, label: 'Third image', image: message.thirdImage },
-        { slot: 4, label: 'Fourth image', image: message.fourthImage },
+        { slot: 1, displaySlot: 1, label: 'Avatar', image: message.force_avatar || true },
+        { slot: 3, displaySlot: 2, label: 'Second image', image: message.thirdImage },
+        { slot: 2, displaySlot: 3, label: 'Third image', image: message.secondImage },
+        { slot: 4, displaySlot: 4, label: 'Fourth image', image: message.fourthImage },
     ].filter(item => item.image);
     const pairs = [];
 
@@ -1164,7 +1164,7 @@ async function openImageSwapper(messageId, messageBlock) {
 
     let selectedPair;
     const customButtons = pairs.map(([first, second], index) => ({
-        text: `${first.slot} <-> ${second.slot}`,
+        text: `${first.displaySlot} <-> ${second.displaySlot}`,
         result: POPUP_RESULT.CUSTOM1 + index,
         action: () => {
             selectedPair = [first.slot, second.slot];
@@ -3452,7 +3452,7 @@ export function initChatUtilities() {
     });
 
     $(document).on('click', '.secondAvatarImage', function () {
-        if (confirm('Remove second image?')) {
+        if (confirm('Remove third image?')) {
             const messageBlock = $(this).closest('.mes');
             const messageId = Number(messageBlock.attr('mesid'));
             removeSecondImage(messageId, messageBlock);
@@ -3468,7 +3468,7 @@ export function initChatUtilities() {
     });
 
     $(document).on('click', '.thirdAvatarImage', function () {
-        if (confirm('Remove third image?')) {
+        if (confirm('Remove second image?')) {
             const messageBlock = $(this).closest('.mes');
             const messageId = Number(messageBlock.attr('mesid'));
             removeSquareImage(messageId, messageBlock, 4);

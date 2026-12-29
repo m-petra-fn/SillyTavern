@@ -2829,6 +2829,10 @@ export function updateMessageElement(mes, { messageId = chat.length - 1, message
         updateSwipeCounter(messageId, { message: mes, messageElement });
     }
 
+    if (mes.force_avatar || mes.imageMirrors?.force_avatar) {
+        applyImageToDivs(mes, messageElement, 1);
+    }
+
     if (mes.secondImage) {
         applyImageToDivs(mes, messageElement, 2);
     }
