@@ -922,7 +922,7 @@ export async function selectCharacterById(id, { switchMenu = true } = {}) {
             setCharacterId(undefined);
             setCharacterName('');
             resetSelectedGroup();
-            await clearChat({ clearData: true });
+            await clearChat({ beforeLoad: true });
             if (isOpenOutdated()) {
                 return;
             }
@@ -1336,10 +1336,10 @@ export async function getCharacters() {
         body: JSON.stringify({}),
     });
     if (response.ok) {
+        const getData = await response.json();
         const previousAvatar = this_chid !== undefined ? characters[this_chid]?.avatar : null;
         const previousChat = this_chid !== undefined ? characters[this_chid]?.chat : null;
         characters.splice(0, characters.length);
-        const getData = await response.json();
         for (let i = 0; i < getData.length; i++) {
             characters[i] = getData[i];
             characters[i].name = DOMPurify.sanitize(characters[i].name);
@@ -1446,9 +1446,9 @@ export async function deleteCharacterChatByName(characterId, fileName) {
 
 export async function replaceCurrentChat() {
     const isOpenOutdated = startChatOpen();
-    const characterId = this_chid;
-    const isOutdated = () => isOpenOutdated() || selected_group || this_chid !== characterId;
-    await clearChat({ clearData: true });
+    const isSelectionChanged = watchSelection();
+    const isOutdated = () => isOpenOutdated() || isSelectionChanged();
+    await clearChat({ beforeLoad: true });
     if (isOutdated()) {
         return;
     }
@@ -1636,15 +1636,9 @@ export function cancelDebouncedChatSave() {
  * Visually removes all chat message elements.
  * @param {object} [options] Options
  * @param {boolean} [options.clearData=false] Optionally clear the chat array's contents.
+ * @param {boolean} [options.beforeLoad=false] Clear the chat array's contents to open another chat, or to close this one. Saves are skipped until the next chat has loaded.
  */
-export async function clearChat({ clearData = false } = {}) {
-    // Before any wait, so that a clear that finishes late can't empty a chat that was opened in the meantime.
-    // A load of the chat before that is still running is out of date from here on, and must not fill the chat.
-    if (clearData) {
-        chat.length = 0;
-        isChatLoading = true;
-        chatLoadCount++;
-    }
+export async function clearChat({ clearData = false, beforeLoad = false } = {}) {
     cancelDebouncedChatSave();
     cancelDebouncedMetadataSave();
     closeMessageEditor();
@@ -1660,8 +1654,18 @@ export async function clearChat({ clearData = false } = {}) {
         $('.zoomed_avatar[forChar]').remove();
     } else { console.debug('saw no avatars'); }
 
+    // Before any wait, so that a clear that finishes late can't empty a chat that was opened in the meantime.
+    // A load of the chat before that is still running is out of date from here on, and must not fill the chat.
+    if (beforeLoad) {
+        chat.length = 0;
+        isChatLoading = true;
+        chatLoadCount++;
+    }
+
     await saveItemizedPrompts(getCurrentChatId());
     itemizedPrompts.length = 0;
+
+    if (clearData) chat.length = 0;
 }
 
 export async function deleteLastMessage() {
@@ -1769,7 +1773,7 @@ export const reloadCurrentChat = reloadChatMutex.update.bind(reloadChatMutex);
  */
 export async function reloadCurrentChatUnsafe() {
     preserveNeutralChat();
-    await clearChat({ clearData: true });
+    await clearChat({ beforeLoad: true });
 
     if (selected_group) {
         await getGroupChat(selected_group, true);
@@ -3595,7 +3599,8 @@ export function getCharacterCardFieldsLazy({ chid = undefined } = {}) {
         personality: () => {
             if (groupCardsLazy) return groupCardsLazy.personality;
             if (!character) return '';
-            return baseChatReplace(character.personality?.trim());
+            const personalityText = chat_metadata.personality || character.personality || '';
+            return baseChatReplace(personalityText.trim());
         },
         scenario: () => {
             if (groupCardsLazy) return groupCardsLazy.scenario;
@@ -5319,8 +5324,9 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
 
         // Get instruct mode line
         if (isInstruct && !isContinue) {
-            const name = (quiet_prompt && !quietToLoud && !isImpersonate) ? (quietName ?? 'System') : (isImpersonate ? name1 : name2);
             const isQuiet = quiet_prompt && type == 'quiet';
+            const defaultName = quietToLoud ? name2 : 'System';
+            const name = (quiet_prompt && !isImpersonate) ? (quietName ?? defaultName) : (isImpersonate ? name1 : name2);
             lastMesString += formatInstructModePrompt(name, isImpersonate, promptBias, name1, name2, isQuiet, quietToLoud);
         }
 
@@ -7659,19 +7665,13 @@ async function renamePastChats(oldAvatar, newAvatar, newName) {
 }
 
 export function saveChatDebounced() {
-    const chid = this_chid;
-    const selectedGroup = selected_group;
+    const isSelectionChanged = watchSelection();
 
     cancelDebouncedChatSave();
 
     chatSaveTimeout = setTimeout(async () => {
-        if (selectedGroup !== selected_group) {
-            console.warn('Chat save timeout triggered, but group changed. Aborting.');
-            return;
-        }
-
-        if (chid !== this_chid) {
-            console.warn('Chat save timeout triggered, but chid changed. Aborting.');
+        if (isSelectionChanged()) {
+            console.warn('Chat save timeout triggered, but another character or group was selected. Aborting.');
             return;
         }
 
@@ -7679,6 +7679,21 @@ export function saveChatDebounced() {
         await saveChatConditional();
         console.debug('Chat saved');
     }, DEFAULT_SAVE_EDIT_TIMEOUT);
+}
+
+/**
+ * Issues the next save sequence for the current chat. Every save carries a
+ * sequence higher than the previous one, so the server can refuse a slow
+ * save that arrives after a newer save has already been written (#6572).
+ * The sequence is stored in the chat header metadata and remembered in
+ * chat_metadata, so it keeps increasing across saves and page reloads.
+ * @returns {number} The save sequence for the save being issued
+ */
+export function nextChatSaveSequence() {
+    const previous = Number(chat_metadata?.save_sequence) || 0;
+    const sequence = Math.max(Date.now(), previous + 1);
+    chat_metadata.save_sequence = sequence;
+    return sequence;
 }
 
 /**
@@ -7714,10 +7729,11 @@ export async function saveChat({ chatName, withMetadata, mesId, force = false, c
     }
 
     const metadata = { ...chat_metadata, ...(withMetadata || {}) };
+    metadata.save_sequence = nextChatSaveSequence();
     const fileName = chatName ?? characters[this_chid]?.chat;
-    const characterId = this_chid;
     const chatId = getCurrentChatId();
     const isLoadStarted = watchChatLoads();
+    const isSelectionChanged = watchSelection();
 
     if (!fileName && name2 === neutralCharacterName) {
         // TODO: Do something for a temporary chat with no character.
@@ -7771,7 +7787,13 @@ export async function saveChat({ chatName, withMetadata, mesId, force = false, c
         }
 
         const errorData = await result.json();
-        const isIntegrityError = errorData?.error === 'integrity' && !force;
+        // A newer save was issued after this one, so this stale save being
+        // refused is expected and must not prompt or reload the page.
+        if (errorData?.error === 'stale_save' && Number(chat_metadata?.save_sequence) > metadata.save_sequence) {
+            console.warn('A stale chat save was refused by the server; a newer save supersedes it.');
+            return;
+        }
+        const isIntegrityError = (errorData?.error === 'integrity' || errorData?.error === 'stale_save') && !force;
         if (!isIntegrityError) {
             throw new Error(result.statusText);
         }
@@ -7798,13 +7820,13 @@ export async function saveChat({ chatName, withMetadata, mesId, force = false, c
         }
 
         // Another chat may have been opened, or this one reloaded, while the popup was up. The retry must not save over it.
-        if (this_chid !== characterId || getCurrentChatId() !== chatId || isLoadStarted()) {
+        if (isSelectionChanged() || getCurrentChatId() !== chatId || isLoadStarted()) {
             console.warn('The chat changed before the overwrite was confirmed. Reloading the page.');
             window.location.reload();
             return;
         }
 
-        await saveChat({ chatName: fileName, withMetadata: metadata, mesId, force: true, chatData: trimmedChat });
+        await saveChat({ chatName: fileName, withMetadata, mesId, force: true, chatData });
     } catch (error) {
         console.error(error);
         toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Chat could not be saved`);
@@ -7969,23 +7991,22 @@ export async function getChat() {
         return;
     }
     const isOutdated = startChatLoad();
-    const characterId = this_chid;
+    const isSelectionChanged = watchSelection();
     // A load that is answered after the user opened another chat must not fill that chat.
-    const isStale = () => isOutdated() || selected_group || this_chid !== characterId;
+    const isStale = () => isOutdated() || isSelectionChanged();
 
     let data;
     try {
-        await unshallowCharacter(characterId);
-        const chatName = characters[characterId].chat;
+        await unshallowCharacter(this_chid);
 
         const response = await fetch('/api/chats/get', {
             method: 'POST',
             headers: getRequestHeaders(),
             cache: 'no-cache',
             body: JSON.stringify({
-                ch_name: characters[characterId].name,
-                file_name: chatName,
-                avatar_url: characters[characterId].avatar,
+                ch_name: characters[this_chid].name,
+                file_name: characters[this_chid].chat,
+                avatar_url: characters[this_chid].avatar,
             }),
         });
 
@@ -8046,19 +8067,32 @@ export async function getChat() {
 
 /**
  * Starts a character or group chat load.
- * @returns {() => boolean} Tells whether another chat load has started, or the chat has been cleared, since.
+ * @returns {() => boolean} Tells whether another chat load has started, or the chat has been cleared for one, since.
  */
 export function startChatLoad() {
+    // For extensions that empty the chat with clearData and then load one
+    isChatLoading = true;
     chatLoadCount++;
     return watchChatLoads();
 }
 
 /**
- * @returns {() => boolean} Tells whether a character or group chat load has started, or the chat has been cleared, since.
+ * @returns {() => boolean} Tells whether a character or group chat load has started, or the chat has been cleared for one, since.
  */
 export function watchChatLoads() {
     const loadNumber = chatLoadCount;
     return () => loadNumber !== chatLoadCount;
+}
+
+/**
+ * @returns {() => boolean} Tells whether another character or group has been selected since.
+ * Comparing this_chid can't tell, because a refresh of the characters can give the same character another index,
+ * and in a group it changes with every member that replies.
+ */
+function watchSelection() {
+    const avatar = characters[this_chid]?.avatar;
+    const groupId = selected_group;
+    return () => selected_group !== groupId || (!groupId && characters[this_chid]?.avatar !== avatar);
 }
 
 /**
@@ -8178,22 +8212,22 @@ export async function openCharacterChat(file_name) {
         return;
     }
     const isOpenOutdated = startChatOpen();
-    const characterId = this_chid;
+    const isSelectionChanged = watchSelection();
     // Once another chat or character is opened, this open stops, so that it doesn't clear that chat or make its own chat the character's chat again.
-    const isOutdated = () => isOpenOutdated() || selected_group || this_chid !== characterId;
+    const isOutdated = () => isOpenOutdated() || isSelectionChanged();
 
     await waitUntilCondition(() => !isChatSaving, debounce_timeout.extended, 10);
     if (isOutdated()) {
         return;
     }
-    await clearChat({ clearData: true });
+    await clearChat({ beforeLoad: true });
     if (isOutdated()) {
         return;
     }
-    characters[characterId].chat = file_name;
+    characters[this_chid].chat = file_name;
     chat_metadata = {};
     await getChat();
-    if (isOutdated() || characters[characterId].chat !== file_name) {
+    if (isOutdated() || characters[this_chid].chat !== file_name) {
         return;
     }
     $('#selected_chat_pole').val(file_name);
@@ -9463,6 +9497,7 @@ export async function setCharacterSettingsOverrides() {
         return;
     }
 
+    const personalityOverrideValue = chat_metadata.personality || '';
     const scenarioOverrideValue = chat_metadata.scenario || '';
     const exampleMessagesValue = chat_metadata.mes_example || '';
     const systemPromptValue = chat_metadata.system_prompt || '';
@@ -9472,12 +9507,17 @@ export async function setCharacterSettingsOverrides() {
     $template.find('[data-group="true"]').toggle(isGroup);
     $template.find('[data-character="true"]').toggle(!isGroup);
     const pendingChanges = {
+        personality: personalityOverrideValue,
         scenario: scenarioOverrideValue,
         examples: exampleMessagesValue,
         system_prompt: systemPromptValue,
     };
 
     // Keep edits local until the popup is closed/confirmed
+    const $personality = $template.find('.chat_personality');
+    $personality.val(personalityOverrideValue).on('input', function () {
+        pendingChanges.personality = String($(this).val());
+    });
     const $scenario = $template.find('.chat_scenario');
     $scenario.val(scenarioOverrideValue).on('input', function () {
         pendingChanges.scenario = String($(this).val());
@@ -9497,6 +9537,8 @@ export async function setCharacterSettingsOverrides() {
             return;
         }
 
+        $personality.val('');
+        pendingChanges.personality = '';
         $scenario.val('');
         pendingChanges.scenario = '';
         $examples.val('');
@@ -9512,6 +9554,7 @@ export async function setCharacterSettingsOverrides() {
         allowVerticalScrolling: true,
     });
 
+    chat_metadata.personality = pendingChanges.personality;
     chat_metadata.scenario = pendingChanges.scenario;
     chat_metadata.mes_example = pendingChanges.examples;
     chat_metadata.system_prompt = pendingChanges.system_prompt;
@@ -9888,9 +9931,8 @@ const SAVE_CHAT_HARD_TIMEOUT = 60000;
  */
 export async function saveChatConditional({ newChat = false } = {}) {
     const chatId = getCurrentChatId();
-    const characterId = this_chid;
-    const groupId = selected_group;
-    const isSameChat = () => getCurrentChatId() === chatId && this_chid === characterId && selected_group === groupId;
+    const isSelectionChanged = watchSelection();
+    const isSameChat = () => getCurrentChatId() === chatId && !isSelectionChanged();
     try {
         // A chat that fails to load ends the wait, since nothing is saved after that.
         await waitUntilCondition(() => !isChatSaving || chatLoadFailed, DEFAULT_SAVE_EDIT_TIMEOUT, 100);
@@ -11164,7 +11206,7 @@ export async function doNewChat({ deleteCurrentChat = false } = {}) {
     if (isOpenOutdated()) {
         return;
     }
-    await clearChat({ clearData: true });
+    await clearChat({ beforeLoad: true });
 
     chat_file_for_del = getCurrentChatDetails()?.sessionName;
 
@@ -11258,7 +11300,8 @@ export async function renameGroupOrCharacterChat({ characterId, groupId, oldFile
         }
 
         if (currentChatId) {
-            await reloadCurrentChat();
+            // While a reload is running, reloadCurrentChat() does nothing, and that reload is for the old name.
+            await reloadCurrentChatUnsafe();
         }
 
         const eventData = { avatarId: body.avatar_url, groupId, oldFileName: body.original_file, newFileName: body.renamed_file };
@@ -11294,7 +11337,7 @@ export async function renameChat(oldFileName, newName) {
 export async function closeCurrentChat() {
     if (is_send_press == false) {
         await waitUntilCondition(() => !isChatSaving, debounce_timeout.extended, 10);
-        await clearChat({ clearData: true });
+        await clearChat({ beforeLoad: true });
         resetSelectedGroup();
         setCharacterId(undefined);
         setCharacterName('');
