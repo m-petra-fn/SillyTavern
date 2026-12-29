@@ -31,6 +31,7 @@ import {
     updateMessageBlock,
 } from '../script.js';
 import { selected_group } from './group-chats.js';
+import { cropImageIfNeeded } from './image-cropper.js';
 import { power_user } from './power-user.js';
 import {
     extractTextFromHTML,
@@ -580,10 +581,11 @@ async function overrideMessageAvatar(messageId, messageBlock) {
         console.log('Uploading second image for message', message, file);
         const sanitizedFileName = await getSanitizedFilename(file.name);
         console.log('Sanitized file name:', sanitizedFileName);
-        message.force_avatar = sanitizedFileName;
 
-        await uploadImage(message, 'force_avatar', 'embed_file_input');
-        await updateMessageImages(messageId, message, messageBlock, [1]);
+        const uploaded = await uploadImage(message, 'force_avatar', 'embed_file_input', true, { fileName: sanitizedFileName });
+        if (uploaded) {
+            await updateMessageImages(messageId, message, messageBlock, [1]);
+        }
     }
 }
 
@@ -814,11 +816,12 @@ async function assignPortraitImage(messageId, messageBlock) {
         console.log('Uploading third image for message', message, file);
         const sanitizedFileName = await getSanitizedFilename(file.name);
         console.log('Sanitized file name:', sanitizedFileName);
-        clearSquareImages(message, messageBlock);
-        message.portraitImage = sanitizedFileName;
 
-        await uploadImage(message, 'portraitImage', 'embed_file_input', false);
-        await updateMessageImages(messageId, message, messageBlock, [3]);
+        const uploaded = await uploadImage(message, 'portraitImage', 'embed_file_input', false, { fileName: sanitizedFileName });
+        if (uploaded) {
+            clearSquareImages(message, messageBlock);
+            await updateMessageImages(messageId, message, messageBlock, [3]);
+        }
     }
 }
 
@@ -859,13 +862,14 @@ async function assignSquareImage(messageId, messageBlock, imageType) {
         console.log(`Uploading ${imageSource} for message`, message, file);
         const sanitizedFileName = await getSanitizedFilename(file.name);
         console.log('Sanitized file name:', sanitizedFileName);
-        if (imageType === 2 || imageType === 5) {
-            clearPortraitImage(message, messageBlock);
-        }
-        message[imageSource] = sanitizedFileName;
 
-        await uploadImage(message, imageSource, 'embed_file_input');
-        await updateMessageImages(messageId, message, messageBlock, [imageType]);
+        const uploaded = await uploadImage(message, imageSource, 'embed_file_input', true, { fileName: sanitizedFileName });
+        if (uploaded) {
+            if (imageType === 2 || imageType === 5) {
+                clearPortraitImage(message, messageBlock);
+            }
+            await updateMessageImages(messageId, message, messageBlock, [imageType]);
+        }
     }
 }
 
@@ -1355,10 +1359,11 @@ function addSecondImage(messageId, messageBlock) {
         console.log('Uploading second image for message', message, file);
         const sanitizedFileName = await getSanitizedFilename(file.name);
         console.log('Sanitized file name:', sanitizedFileName);
-        message.secondImage = sanitizedFileName;
 
-        await uploadImage(message, 'secondImage', 'embed_file_input');
-        await updateMessageImages(messageId, message, messageBlock, [2]);
+        const uploaded = await uploadImage(message, 'secondImage', 'embed_file_input', true, { fileName: sanitizedFileName });
+        if (uploaded) {
+            await updateMessageImages(messageId, message, messageBlock, [2]);
+        }
     }
 }
 
@@ -1498,34 +1503,44 @@ async function updateMessageImages(messageId, message, messageBlock, imageTypes 
  * @param {string} imageSource Message image source property.
  * @param {string} inputId The ID of the file input element.
  * @param {boolean} autoCrop Whether to automatically crop the image.
- * @returns {Promise<void>} A promise that resolves when file is uploaded.
+ * @param {object} [options] Optional upload parameters.
+ * @param {string} [options.fileName] Target file name override so message[imageSource] is not mutated before upload completes.
+ * @returns {Promise<boolean>} True if the image was uploaded, false if cancelled or failed.
  */
-export async function uploadImage(message, imageSource, inputId = 'file_form_input', autoCrop = true) {
+export async function uploadImage(message, imageSource, inputId = 'file_form_input', autoCrop = true, { fileName } = {}) {
     try {
-        if (!message) return;
+        if (!message) return false;
         if (!message.extra) message.extra = {};
         const fileInput = document.getElementById(inputId);
-        if (!(fileInput instanceof HTMLInputElement)) return;
+        if (!(fileInput instanceof HTMLInputElement)) return false;
         const file = fileInput.files[0];
-        if (!file) return;
+        if (!file) return false;
 
-        const fileBase64 = await getBase64Async(file);
-        const squareImage = await createThumbnail(fileBase64, null, null, 'image/webp', autoCrop);
-        let base64Data = squareImage.split(',')[1];
-
-        // If file is image
-        if (file.type.startsWith('image/')) {
-            const imageUrl = await saveBase64AsFile(base64Data, 'messageImages', message[imageSource], 'webp');
-            message[imageSource] = imageUrl;
-            console.log('Second image uploaded:', imageUrl);
-        } else {
+        if (!file.type.startsWith('image/')) {
             toastr.error(t`Second image must be an image file.`);
             console.error('Second image must be an image file.');
+            return false;
         }
+
+        const fileBase64 = await getBase64Async(file);
+        const cropResult = await cropImageIfNeeded(fileBase64, imageSource);
+        if (!cropResult) {
+            return false;
+        }
+
+        // Aspect ratio is already enforced by the cropper, so skip createThumbnail's center-square crop.
+        const processedImage = await createThumbnail(cropResult.dataUrl, null, null, 'image/webp', false);
+        const base64Data = processedImage.split(',')[1];
+        const targetFileName = fileName ?? message[imageSource];
+        const imageUrl = await saveBase64AsFile(base64Data, 'messageImages', targetFileName, 'webp');
+        message[imageSource] = imageUrl;
+        console.log('Second image uploaded:', imageUrl);
+        return true;
 
     } catch (error) {
         console.error('Could not upload file', error);
         toastr.error(t`Either the file is corrupted or its format is not supported.`, t`Could not upload the file`);
+        return false;
     } finally {
         $('#file_form').trigger('reset');
     }
