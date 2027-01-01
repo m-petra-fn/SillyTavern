@@ -31,7 +31,7 @@ import {
     updateMessageBlock,
 } from '../script.js';
 import { selected_group } from './group-chats.js';
-import { cropImageIfNeeded } from './image-cropper.js';
+import { appendCropTimestamp, cropImageIfNeeded, recropImageUrl } from './image-cropper.js';
 import { power_user } from './power-user.js';
 import {
     extractTextFromHTML,
@@ -1197,6 +1197,75 @@ async function openImageSwapper(messageId, messageBlock) {
 }
 
 /**
+ * Opens a popup to choose an assigned message image slot to recrop.
+ * @param {number} messageId
+ * @param {JQuery<HTMLElement>} messageBlock
+ * @returns {Promise<void>}
+ */
+async function openImageRecropper(messageId, messageBlock) {
+    const message = chat[messageId];
+
+    if (!message) {
+        console.warn('Failed to find message with id', messageId);
+        return;
+    }
+
+    const availableSlots = [
+        { type: 1, label: t`Avatar`, source: 'force_avatar', image: message.force_avatar },
+        { type: 2, label: t`Second image`, source: 'secondImage', image: message.secondImage },
+        { type: 3, label: t`Portrait`, source: 'portraitImage', image: message.portraitImage },
+        { type: 4, label: t`Third image`, source: 'thirdImage', image: message.thirdImage },
+        { type: 5, label: t`Fourth image`, source: 'fourthImage', image: message.fourthImage },
+    ].filter(item => item.image);
+
+    if (availableSlots.length === 0) {
+        toastr.info(t`No images to recrop.`);
+        return;
+    }
+
+    let selectedSlot;
+    const customButtons = availableSlots.map((slot, index) => ({
+        text: slot.label,
+        result: POPUP_RESULT.CUSTOM1 + index,
+        action: () => {
+            selectedSlot = slot;
+        },
+    }));
+
+    const popupResult = await Popup.show.confirm(
+        t`Recrop message image.`,
+        t`Choose an image slot to recrop.`,
+        {
+            okButton: false,
+            cancelButton: 'Cancel',
+            customButtons,
+            wide: true,
+        },
+    );
+
+    if (!popupResult || !selectedSlot) {
+        return;
+    }
+
+    try {
+        const croppedDataUrl = await recropImageUrl(selectedSlot.image, selectedSlot.source);
+        if (!croppedDataUrl) {
+            return;
+        }
+
+        const processedImage = await createThumbnail(croppedDataUrl, null, null, 'image/webp', false);
+        const base64Data = processedImage.split(',')[1];
+        const targetFileName = appendCropTimestamp(selectedSlot.image);
+        const newImageUrl = await saveBase64AsFile(base64Data, 'messageImages', targetFileName, 'webp');
+        message[selectedSlot.source] = newImageUrl;
+        await updateMessageImages(messageId, message, messageBlock, [selectedSlot.type]);
+    } catch (error) {
+        console.error('Could not recrop image', error);
+        toastr.error(t`Could not recrop the image.`);
+    }
+}
+
+/**
  * Copy message images from one message to another.
  * @param {number} messageId
  * @param {JQuery<HTMLElement>} messageBlock
@@ -1531,7 +1600,8 @@ export async function uploadImage(message, imageSource, inputId = 'file_form_inp
         // Aspect ratio is already enforced by the cropper, so skip createThumbnail's center-square crop.
         const processedImage = await createThumbnail(cropResult.dataUrl, null, null, 'image/webp', false);
         const base64Data = processedImage.split(',')[1];
-        const targetFileName = fileName ?? message[imageSource];
+        const baseFileName = fileName ?? message[imageSource];
+        const targetFileName = cropResult.cropped ? appendCropTimestamp(baseFileName) : baseFileName;
         const imageUrl = await saveBase64AsFile(base64Data, 'messageImages', targetFileName, 'webp');
         message[imageSource] = imageUrl;
         console.log('Second image uploaded:', imageUrl);
@@ -3447,6 +3517,12 @@ export function initChatUtilities() {
         const messageBlock = $(this).closest('.mes');
         const messageId = Number(messageBlock.attr('mesid'));
         openImageSwapper(messageId, messageBlock);
+    });
+
+    $(document).on('click', '.mes_image_recropper', function () {
+        const messageBlock = $(this).closest('.mes');
+        const messageId = Number(messageBlock.attr('mesid'));
+        openImageRecropper(messageId, messageBlock);
     });
 
     $(document).on('click', '.mes_image_mirroring', function () {
